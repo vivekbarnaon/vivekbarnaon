@@ -14,6 +14,8 @@ jobs:
   generate:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
       # Step 1: Checkout the repository
       - name: Checkout Repository
@@ -31,12 +33,40 @@ jobs:
             dist/ocean.gif?color_snake=orange&color_dots=#bfd6f6,#8dbdff,#64a1f4,#4b91f1,#3c7dd9
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # Step 3: Deploy the generated files to the 'output' branch
-      - name: Deploy to Output Branch
-        uses: peaceiris/actions-gh-pages@v3
+      # Step 3: Check out the branch used to publish the generated files
+      - name: Checkout Output Branch
+        uses: actions/checkout@v4
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./dist
-          publish_branch: output
-          # Optionally, you can set a custom commit message
-          commit_message: "Update snake animation [skip ci]"
+          ref: output
+          path: output
+      # Step 4: Deploy the generated files to the 'output' branch
+      - name: Deploy to Output Branch
+        shell: bash
+        run: |
+          find output -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf -- {} +
+          cp -a dist/. output/
+          touch output/.nojekyll
+
+          git -C output config user.name "${GITHUB_REPOSITORY_OWNER}"
+          git -C output config user.email "${GITHUB_REPOSITORY_OWNER}@users.noreply.github.com"
+          git -C output add --all
+          if git -C output diff --cached --quiet; then
+            echo "Generated files have not changed."
+            exit 0
+          fi
+          git -C output commit -m "Update snake animation [skip ci] ${GITHUB_SHA}"
+
+          for attempt in 1 2 3; do
+            if push_output=$(git -C output push origin HEAD:output 2>&1); then
+              printf '%s\n' "$push_output"
+              exit 0
+            fi
+
+            printf '%s\n' "$push_output"
+            if [[ "$push_output" != *"fatal error in commit_refs_rules"* || "$attempt" -eq 3 ]]; then
+              exit 1
+            fi
+
+            echo "GitHub rejected the ref update transiently; retrying in $((attempt * 2)) seconds."
+            sleep "$((attempt * 2))"
+          done
